@@ -448,8 +448,28 @@ def enviar_resposta_publica(comment_id, mensagem):
     return enviar_requisicao_meta(url, {'message': mensagem})
 
 
-def enviar_resposta_privada(instagram_id, comment_id, nome_produto, link_produto, link_whatsapp):
+def enviar_resposta_privada(instagram_id, comment_id, nome_produto, link_produto, link_whatsapp=None):
     url = f'https://graph.facebook.com/{GRAPH_API_VERSION}/{urllib.parse.quote(str(instagram_id), safe="")}/messages'
+    buttons = [
+        {'type': 'web_url', 'url': link_produto, 'title': 'VER PRODUTO'}
+    ]
+    if link_whatsapp:
+        buttons.append({
+            'type': 'web_url',
+            'url': link_whatsapp,
+            'title': 'OFERTAS NO WHATSAPP'
+        })
+
+    texto = (
+        f'Olá! 😊 Que bom que você se interessou por {nome_produto}. '
+        'Confira o produto no botão abaixo.'
+    )
+    if link_whatsapp:
+        texto = (
+            f'Olá! 😊 Que bom que você se interessou por {nome_produto}. '
+            'Acesse o produto ou o grupo de ofertas no WhatsApp pelos botões abaixo.'
+        )
+
     payload = {
         'recipient': {'comment_id': comment_id},
         'message': {
@@ -457,11 +477,8 @@ def enviar_resposta_privada(instagram_id, comment_id, nome_produto, link_produto
                 'type': 'template',
                 'payload': {
                     'template_type': 'button',
-                    'text': f'Olá! 😊 Que bom que você se interessou por {nome_produto}. Escolha uma opção abaixo:',
-                    'buttons': [
-                        {'type': 'web_url', 'url': link_produto, 'title': 'VER PRODUTO'},
-                        {'type': 'web_url', 'url': link_whatsapp, 'title': 'GRUPO WHATSAPP'}
-                    ]
+                    'text': texto,
+                    'buttons': buttons
                 }
             }
         }
@@ -477,8 +494,8 @@ def processar_comentario(instagram_id, comment_id, media_id, comment_text):
 
     link_whatsapp = obter_configuracao('link_whatsapp')
     respostas = obter_respostas_comentarios()
-    if not link_whatsapp or not respostas:
-        print('Configure o link do WhatsApp e as respostas públicas no painel.')
+    if not respostas:
+        print('Configure ao menos uma resposta pública no painel.')
         return
 
     registrar_comentario(comment_id, media_id)
@@ -557,12 +574,18 @@ def admin():
 def salvar_configuracoes():
     validar_csrf()
     try:
-        link_whatsapp = validar_link_whatsapp(request.form.get('link_whatsapp', ''))
-        respostas = [resposta.strip() for resposta in request.form.getlist('respostas')]
-        if len(respostas) != 5 or any(not resposta for resposta in respostas):
-            raise ValueError('Preencha as cinco respostas públicas.')
+        link_whatsapp = request.form.get('link_whatsapp', '').strip()
+        if link_whatsapp:
+            link_whatsapp = validar_link_whatsapp(link_whatsapp)
+
+        respostas_enviadas = [resposta.strip() for resposta in request.form.getlist('respostas')]
+        if not respostas_enviadas or not respostas_enviadas[0]:
+            raise ValueError('Preencha a primeira resposta pública.')
+        if len(respostas_enviadas) > 5:
+            raise ValueError('Cadastre no máximo cinco respostas públicas.')
+        respostas = [resposta for resposta in respostas_enviadas if resposta]
         if len(set(respostas)) != len(respostas):
-            raise ValueError('As cinco respostas precisam ser diferentes.')
+            raise ValueError('As respostas públicas precisam ser diferentes.')
 
         salvar_configuracao_painel(link_whatsapp, respostas)
         flash('Configurações gerais salvas.', 'success')

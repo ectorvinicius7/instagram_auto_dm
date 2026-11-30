@@ -3,6 +3,8 @@ import re
 import unittest
 from unittest.mock import patch
 
+from flask import session as flask_session
+
 
 class FakeCursor:
     def __enter__(self):
@@ -124,10 +126,102 @@ class InstagramAutomationTests(unittest.TestCase):
                 {
                     'type': 'web_url',
                     'url': 'https://chat.whatsapp.com/grupo',
-                    'title': 'GRUPO WHATSAPP',
+                    'title': 'OFERTAS NO WHATSAPP',
                 },
             ]
         )
+        self.assertIn(
+            'grupo de ofertas no WhatsApp',
+            payload['message']['attachment']['payload']['text']
+        )
+        self.assertLessEqual(len(buttons[1]['title']), 20)
+
+    def test_direct_without_whatsapp_has_only_product_button(self):
+        with patch.object(instagram_app, 'enviar_requisicao_meta', return_value=True) as request_meta:
+            sucesso = instagram_app.enviar_resposta_privada(
+                'ig-account',
+                'comment-2',
+                'Bicicleta',
+                'https://loja.example/bicicleta'
+            )
+
+        self.assertTrue(sucesso)
+        payload = request_meta.call_args.args[1]
+        self.assertEqual(
+            payload['message']['attachment']['payload']['buttons'],
+            [{'type': 'web_url', 'url': 'https://loja.example/bicicleta', 'title': 'VER PRODUTO'}]
+        )
+        self.assertNotIn('grupo de ofertas no WhatsApp', payload['message']['attachment']['payload']['text'])
+
+    def test_comment_sends_direct_when_whatsapp_link_is_not_configured(self):
+        with (
+            patch.object(instagram_app, 'obter_publicacao', return_value={
+                'nome_produto': 'Bola',
+                'link_produto': 'https://loja.example/bola',
+                'palavras_chave': ['quero'],
+            }),
+            patch.object(instagram_app, 'obter_configuracao', return_value=''),
+            patch.object(instagram_app, 'obter_respostas_comentarios', return_value=[
+                'Resposta pública A',
+            ]),
+            patch.object(instagram_app, 'registrar_comentario'),
+            patch.object(instagram_app, 'reivindicar_envio', return_value=True),
+            patch.object(instagram_app, 'enviar_resposta_publica', return_value=True),
+            patch.object(instagram_app, 'enviar_resposta_privada', return_value=True) as direct,
+            patch.object(instagram_app, 'atualizar_status_envio'),
+        ):
+            instagram_app.processar_comentario('ig-account', 'comment-2', 'media-1', 'EU QUERO!')
+
+        direct.assert_called_once_with(
+            'ig-account',
+            'comment-2',
+            'Bola',
+            'https://loja.example/bola',
+            ''
+        )
+
+    def test_saving_one_response_without_whatsapp_is_valid(self):
+        with instagram_app.app.test_request_context(
+            '/admin/configuracoes',
+            method='POST',
+            data={
+                '_csrf_token': 'csrf-token',
+                'link_whatsapp': '',
+                'respostas': ['Resposta A'],
+            }
+        ):
+            flask_session['admin_logged_in'] = True
+            flask_session['_csrf_token'] = 'csrf-token'
+            with patch.object(instagram_app, 'salvar_configuracao_painel') as save:
+                response = instagram_app.salvar_configuracoes()
+
+        self.assertEqual(response.status_code, 302)
+        save.assert_called_once_with('', ['Resposta A'])
+
+    def test_saving_more_than_five_responses_is_rejected(self):
+        with instagram_app.app.test_request_context(
+            '/admin/configuracoes',
+            method='POST',
+            data={
+                '_csrf_token': 'csrf-token',
+                'link_whatsapp': '',
+                'respostas': [
+                    'Resposta 1',
+                    'Resposta 2',
+                    'Resposta 3',
+                    'Resposta 4',
+                    'Resposta 5',
+                    'Resposta 6',
+                ],
+            }
+        ):
+            flask_session['admin_logged_in'] = True
+            flask_session['_csrf_token'] = 'csrf-token'
+            with patch.object(instagram_app, 'salvar_configuracao_painel') as save:
+                response = instagram_app.salvar_configuracoes()
+
+        self.assertEqual(response.status_code, 302)
+        save.assert_not_called()
 
     def test_saving_panel_configuration_uses_cursor_batch_insert(self):
         instagram_app.salvar_configuracao_painel(
@@ -173,6 +267,8 @@ class InstagramAutomationTests(unittest.TestCase):
         dashboard = client.get('/admin')
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b'Painel de automa', dashboard.data)
+        self.assertEqual(dashboard.data.count(b'<textarea id="resposta-'), 1)
+        self.assertIn(b'Adicionar outra resposta', dashboard.data)
 
 
 if __name__ == '__main__':

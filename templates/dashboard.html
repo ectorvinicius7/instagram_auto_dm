@@ -38,6 +38,8 @@
     .inline { display: inline; }
     .empty { margin: 20px 0 0; padding: 18px; border-radius: 10px; background: #f6f7fb; color: #68748a; }
     .responses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+    .response-entry { min-width: 0; }
+    .remove-response { margin-top: 8px; }
     @media (max-width: 760px) {
       header { padding: 16px 20px; }
       main { width: min(100% - 28px, 600px); margin-top: 25px; }
@@ -68,19 +70,27 @@
     <div class="grid">
       <section class="card">
         <h2>Configurações gerais</h2>
-        <p class="hint">Uma resposta aleatória será publicada para cada comentário elegível. O link do WhatsApp é compartilhado por todas as publicações.</p>
+        <p class="hint">Uma resposta aleatória será publicada para cada comentário elegível. Cadastre uma resposta obrigatória e, se quiser, adicione até quatro. O link do grupo é compartilhado e opcional.</p>
         <form method="post" action="{{ url_for('salvar_configuracoes') }}">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
           <label for="link_whatsapp">Link do grupo WhatsApp</label>
-          <input id="link_whatsapp" name="link_whatsapp" type="url" value="{{ configuracao.link_whatsapp }}" placeholder="https://chat.whatsapp.com/..." required>
+          <input id="link_whatsapp" name="link_whatsapp" type="url" value="{{ configuracao.link_whatsapp }}" placeholder="https://chat.whatsapp.com/...">
+          <p class="hint">Se deixar em branco, o direct terá apenas o link do produto.</p>
+          {% set total_respostas = configuracao.respostas|length %}
+          {% if total_respostas < 1 %}{% set total_respostas = 1 %}{% endif %}
+          {% if total_respostas > 5 %}{% set total_respostas = 5 %}{% endif %}
           <div class="responses">
-            {% for indice in range(5) %}
-              <div>
+            {% for indice in range(total_respostas) %}
+              <div class="response-entry">
                 <label for="resposta-{{ indice }}">Resposta pública {{ indice + 1 }}</label>
-                <textarea id="resposta-{{ indice }}" name="respostas" maxlength="1000" required>{{ configuracao.respostas[indice] if configuracao.respostas|length > indice else '' }}</textarea>
+                <textarea id="resposta-{{ indice }}" name="respostas" maxlength="1000" {% if indice == 0 %}required{% endif %}>{{ configuracao.respostas[indice] if configuracao.respostas|length > indice else '' }}</textarea>
+                {% if indice >= 1 %}
+                  <button class="secondary remove-response" type="button">Remover resposta</button>
+                {% endif %}
               </div>
             {% endfor %}
           </div>
+          <button id="add-response" class="secondary" type="button" hidden>Adicionar outra resposta</button>
           <button class="submit" type="submit">Salvar configurações</button>
         </form>
       </section>
@@ -134,5 +144,54 @@
       </section>
     </div>
   </main>
+  <script>
+    const responseFields = document.querySelector('.responses');
+    const addResponseButton = document.querySelector('#add-response');
+    let nextResponseIndex = Number(responseFields.children.length);
+
+    function updateAddResponseButton() {
+      const fields = responseFields.querySelectorAll('textarea[name="respostas"]');
+      addResponseButton.hidden = fields.length >= 5 || Array.from(fields).some(field => !field.value.trim());
+    }
+
+    addResponseButton.addEventListener('click', () => {
+      if (responseFields.querySelectorAll('textarea[name="respostas"]').length >= 5) {
+        return;
+      }
+
+      const entry = document.createElement('div');
+      entry.className = 'response-entry';
+
+      const label = document.createElement('label');
+      label.htmlFor = `resposta-${nextResponseIndex}`;
+      label.textContent = `Resposta pública ${nextResponseIndex + 1}`;
+
+      const textarea = document.createElement('textarea');
+      textarea.id = `resposta-${nextResponseIndex}`;
+      textarea.name = 'respostas';
+      textarea.maxLength = 1000;
+
+      const removeButton = document.createElement('button');
+      removeButton.className = 'secondary remove-response';
+      removeButton.type = 'button';
+      removeButton.textContent = 'Remover resposta';
+
+      entry.append(label, textarea, removeButton);
+      responseFields.append(entry);
+      nextResponseIndex += 1;
+      textarea.focus();
+      updateAddResponseButton();
+    });
+
+    responseFields.addEventListener('input', updateAddResponseButton);
+    responseFields.addEventListener('click', event => {
+      if (event.target.matches('.remove-response')) {
+        event.target.closest('.response-entry').remove();
+        updateAddResponseButton();
+      }
+    });
+
+    updateAddResponseButton();
+  </script>
 </body>
 </html>

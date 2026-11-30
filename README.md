@@ -27,8 +27,8 @@ Facilitar a interação com usuários do Instagram por meio da automação de re
 - [x] Palavras-chave configuráveis para cada publicação
 - [x] Integração com PostgreSQL
 - [x] Registro de comentários processados para evitar duplicidade
-- [x] Uma resposta pública aleatória entre cinco frases compartilhadas
-- [x] Direct com links do produto da publicação e do grupo compartilhado do WhatsApp
+- [x] Uma resposta pública aleatória entre uma e cinco frases compartilhadas
+- [x] Direct com o link do produto e, opcionalmente, o grupo compartilhado do WhatsApp
 - [x] Painel administrativo com login para cadastrar publicações e configurações
 - [x] Aplicação hospedada no Render
 - [x] Funcionamento independente do computador local
@@ -37,9 +37,9 @@ Facilitar a interação com usuários do Instagram por meio da automação de re
 
 Acesse `/login` no endereço do serviço Render. No painel:
 
-1. Configure o link do grupo do WhatsApp e as cinco respostas públicas.
+1. Cadastre uma resposta pública obrigatória e, se quiser, adicione até quatro. O link do grupo do WhatsApp é opcional.
 2. Cadastre cada publicação colando sua URL, o nome e link do produto e as palavras-chave. Separe as palavras-chave por vírgula.
-3. Ao receber um comentário com uma palavra-chave cadastrada, a aplicação responde publicamente com uma das cinco frases e envia um direct com botões para o produto daquela publicação e para o grupo do WhatsApp.
+3. Ao receber um comentário com uma palavra-chave cadastrada, a aplicação responde publicamente com uma das frases configuradas e envia um direct com o link do produto daquela publicação. Se o link do WhatsApp estiver configurado, o direct também inclui um botão para o grupo de ofertas.
 
 O painel usa estas variáveis de ambiente no Render:
 
