@@ -1,0 +1,148 @@
+import os
+import re
+import unittest
+from unittest.mock import patch
+
+
+class FakeCursor:
+    def fetchone(self):
+        return None
+
+    def fetchall(self):
+        return []
+
+
+class FakeConnection:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute(self, *args, **kwargs):
+        return FakeCursor()
+
+    def executemany(self, *args, **kwargs):
+        return FakeCursor()
+
+
+with patch.dict(os.environ, {
+    'DATABASE_URL': 'postgresql://test:test@localhost/test',
+    'ADMIN_USERNAME': 'test-admin',
+    'ADMIN_PASSWORD': 'test-password',
+    'FLASK_SECRET_KEY': 'test-session-key',
+}), patch('psycopg.connect', return_value=FakeConnection()):
+    import app as instagram_app
+
+instagram_app.obter_conexao = FakeConnection
+
+
+class InstagramAutomationTests(unittest.TestCase):
+    def test_post_url_is_canonicalized_and_query_string_removed(self):
+        self.assertEqual(
+            instagram_app.normalizar_url_instagram(
+                'https://www.instagram.com/reel/AbC_123/?igsh=tracking'
+            ),
+            'https://www.instagram.com/reel/AbC_123/'
+        )
+
+    def test_keyword_matching_ignores_case_and_accents_but_respects_word_boundaries(self):
+        self.assertTrue(
+            instagram_app.comentario_corresponde(
+                'ME MANDA o link, por favor!',
+                ['manda o link']
+            )
+        )
+        self.assertTrue(
+            instagram_app.comentario_corresponde('Eu QUERO!', ['quero'])
+        )
+        self.assertFalse(
+            instagram_app.comentario_corresponde('querosene', ['quero'])
+        )
+
+    def test_comment_uses_configured_post_product_and_shared_whatsapp_link(self):
+        with (
+            patch.object(instagram_app, 'obter_publicacao', return_value={
+                'nome_produto': 'Bola',
+                'link_produto': 'https://loja.example/bola',
+                'palavras_chave': ['quero'],
+            }),
+            patch.object(instagram_app, 'obter_configuracao', return_value='https://chat.whatsapp.com/grupo'),
+            patch.object(instagram_app, 'obter_respostas_comentarios', return_value=[
+                'Resposta pública A',
+                'Resposta pública B',
+            ]),
+            patch.object(instagram_app, 'registrar_comentario'),
+            patch.object(instagram_app, 'reivindicar_envio', return_value=True),
+            patch.object(instagram_app, 'enviar_resposta_publica', return_value=True) as resposta_publica,
+            patch.object(instagram_app, 'enviar_resposta_privada', return_value=True) as direct,
+            patch.object(instagram_app, 'atualizar_status_envio'),
+        ):
+            instagram_app.processar_comentario('ig-account', 'comment-1', 'media-1', 'EU QUERO!')
+
+        self.assertEqual(resposta_publica.call_count, 1)
+        self.assertIn(resposta_publica.call_args.args[1], ['Resposta pública A', 'Resposta pública B'])
+        direct.assert_called_once_with(
+            'ig-account',
+            'comment-1',
+            'Bola',
+            'https://loja.example/bola',
+            'https://chat.whatsapp.com/grupo'
+        )
+
+    def test_direct_contains_product_and_shared_whatsapp_buttons(self):
+        with patch.object(instagram_app, 'enviar_requisicao_meta', return_value=True) as request_meta:
+            sucesso = instagram_app.enviar_resposta_privada(
+                'ig-account',
+                'comment-1',
+                'Bicicleta',
+                'https://loja.example/bicicleta',
+                'https://chat.whatsapp.com/grupo'
+            )
+
+        self.assertTrue(sucesso)
+        url, payload = request_meta.call_args.args
+        self.assertIn('/ig-account/messages', url)
+        buttons = payload['message']['attachment']['payload']['buttons']
+        self.assertEqual(
+            buttons,
+            [
+                {
+                    'type': 'web_url',
+                    'url': 'https://loja.example/bicicleta',
+                    'title': 'VER PRODUTO',
+                },
+                {
+                    'type': 'web_url',
+                    'url': 'https://chat.whatsapp.com/grupo',
+                    'title': 'GRUPO WHATSAPP',
+                },
+            ]
+        )
+
+    def test_admin_requires_login_and_accepts_configured_credentials(self):
+        client = instagram_app.app.test_client()
+        response = client.get('/admin')
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/login', response.headers['Location'])
+
+        login_page = client.get('/login')
+        token = re.search(
+            rb'name="_csrf_token" value="([^"]+)"',
+            login_page.data
+        ).group(1).decode()
+        response = client.post('/login', data={
+            '_csrf_token': token,
+            'username': 'test-admin',
+            'password': 'test-password',
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers['Location'].endswith('/admin'))
+
+        dashboard = client.get('/admin')
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b'Painel de automa', dashboard.data)
+
+
+if __name__ == '__main__':
+    unittest.main()

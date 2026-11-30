@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrar · Instagram Auto DM</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: #172033; background: #f3f5fa; }
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; display: grid; place-items: center; margin: 0; padding: 24px; }
+    .card { width: min(100%, 420px); padding: 36px; border: 1px solid #e4e8f0; border-radius: 18px; background: white; box-shadow: 0 18px 55px #26335412; }
+    h1 { margin: 0 0 8px; font-size: 1.65rem; }
+    .muted { color: #68748a; line-height: 1.55; }
+    label { display: block; margin: 20px 0 7px; font-size: .92rem; font-weight: 650; }
+    input { width: 100%; padding: 12px 13px; border: 1px solid #ccd3df; border-radius: 9px; font: inherit; }
+    button { width: 100%; margin-top: 24px; padding: 12px; border: 0; border-radius: 9px; background: #6b48de; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    .flash { margin: 16px 0 0; padding: 11px 13px; border-radius: 9px; background: #fff0ef; color: #a52c22; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Instagram Auto DM</h1>
+    <p class="muted">Entre para gerenciar suas publicações e mensagens automáticas.</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <p class="flash" role="status">{{ message }}</p>
+      {% endfor %}
+    {% endwith %}
+    <form method="post" action="{{ url_for('login') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label for="username">Usuário</label>
+      <input id="username" name="username" autocomplete="username" required>
+      <label for="password">Senha</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Entrar no painel</button>
+    </form>
+  </main>
+</body>
+</html>
