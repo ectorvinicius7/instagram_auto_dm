@@ -5,11 +5,20 @@ from unittest.mock import patch
 
 
 class FakeCursor:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
     def fetchone(self):
         return None
 
     def fetchall(self):
         return []
+
+    def executemany(self, *args, **kwargs):
+        return self
 
 
 class FakeConnection:
@@ -22,7 +31,7 @@ class FakeConnection:
     def execute(self, *args, **kwargs):
         return FakeCursor()
 
-    def executemany(self, *args, **kwargs):
+    def cursor(self):
         return FakeCursor()
 
 
@@ -119,6 +128,28 @@ class InstagramAutomationTests(unittest.TestCase):
                 },
             ]
         )
+
+    def test_saving_panel_configuration_uses_cursor_batch_insert(self):
+        instagram_app.salvar_configuracao_painel(
+            'https://chat.whatsapp.com/grupo',
+            [
+                'Resposta pública 1',
+                'Resposta pública 2',
+                'Resposta pública 3',
+                'Resposta pública 4',
+                'Resposta pública 5',
+            ]
+        )
+
+    def test_webhook_stores_account_id_before_processing_changes(self):
+        client = instagram_app.app.test_client()
+        with patch.object(instagram_app, 'salvar_instagram_id') as save_account_id:
+            response = client.post('/webhook', json={
+                'entry': [{'id': 'instagram-account-id', 'changes': []}]
+            })
+
+        self.assertEqual(response.status_code, 200)
+        save_account_id.assert_called_once_with('instagram-account-id')
 
     def test_admin_requires_login_and_accepts_configured_credentials(self):
         client = instagram_app.app.test_client()

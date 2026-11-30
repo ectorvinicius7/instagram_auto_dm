@@ -206,7 +206,9 @@ def resolver_media_id(permalink):
     if not instagram_id:
         raise RuntimeError(
             'Ainda não foi identificado o ID da conta Instagram. '
-            'Configure INSTAGRAM_ACCOUNT_ID no Render ou aguarde o próximo webhook.'
+            'Peça para outra conta comentar em qualquer publicação; o próximo webhook '
+            'salvará o ID automaticamente. Depois, tente cadastrar novamente. '
+            'Como alternativa, configure INSTAGRAM_ACCOUNT_ID no Render.'
         )
 
     next_url = (
@@ -319,10 +321,11 @@ def salvar_configuracao_painel(link_whatsapp, respostas):
             (link_whatsapp,)
         )
         conexao.execute('DELETE FROM respostas_comentarios')
-        conexao.executemany(
-            'INSERT INTO respostas_comentarios (resposta) VALUES (%s)',
-            [(resposta,) for resposta in respostas]
-        )
+        with conexao.cursor() as cursor:
+            cursor.executemany(
+                'INSERT INTO respostas_comentarios (resposta) VALUES (%s)',
+                [(resposta,) for resposta in respostas]
+            )
 
 
 def salvar_publicacao(media_id, permalink, nome_produto, link_produto, palavras_chave):
