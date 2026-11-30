@@ -252,6 +252,10 @@ class InstagramAutomationTests(unittest.TestCase):
         self.assertIn('/login', response.headers['Location'])
 
         login_page = client.get('/login')
+        self.assertIn(b'/static/css/login.css', login_page.data)
+        login_css = client.get('/static/css/login.css')
+        self.assertEqual(login_css.status_code, 200)
+        login_css.close()
         token = re.search(
             rb'name="_csrf_token" value="([^"]+)"',
             login_page.data
@@ -269,6 +273,15 @@ class InstagramAutomationTests(unittest.TestCase):
         self.assertIn(b'Painel de automa', dashboard.data)
         self.assertEqual(dashboard.data.count(b'<textarea id="resposta-'), 1)
         self.assertIn(b'Adicionar outra resposta', dashboard.data)
+        self.assertIn(b'/static/css/dashboard.css', dashboard.data)
+        self.assertIn(b'/static/js/dashboard.js', dashboard.data)
+        self.assertNotIn(b'<style>', dashboard.data)
+        dashboard_css = client.get('/static/css/dashboard.css')
+        self.assertEqual(dashboard_css.status_code, 200)
+        dashboard_css.close()
+        dashboard_js = client.get('/static/js/dashboard.js')
+        self.assertEqual(dashboard_js.status_code, 200)
+        dashboard_js.close()
 
 
 if __name__ == '__main__':

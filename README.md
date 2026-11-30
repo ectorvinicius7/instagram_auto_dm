@@ -51,6 +51,14 @@ Não coloque essas credenciais no código nem no Git. Defina-as em **Render → 
 
 O painel localiza o ID da conta a partir do webhook recebido. Se necessário, também é possível configurar `INSTAGRAM_ACCOUNT_ID` no Render para que as publicações possam ser localizadas antes de um novo webhook.
 
+## Estrutura do front-end
+
+- `templates/`: páginas HTML renderizadas pelo Flask/Jinja
+- `static/css/`: estilos das telas de login e do painel
+- `static/js/`: interações do painel, como adicionar e remover respostas
+
+O Python continua responsável pelas rotas, regras de negócio, banco de dados e integração com a Meta.
+
 ## Banco de dados
 
 O projeto utiliza PostgreSQL para armazenar os comentários processados e evitar que o mesmo comentário seja tratado mais de uma vez.
