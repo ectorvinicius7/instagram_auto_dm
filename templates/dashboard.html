@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Painel · Instagram Auto DM</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+  <script src="{{ url_for('static', filename='js/dashboard.js') }}" defer></script>
+</head>
+<body>
+  <header>
+    <strong>Instagram Auto DM</strong>
+    <form method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button class="secondary logout" type="submit">Sair</button>
+    </form>
+  </header>
+  <main>
+    <h1>Painel de automações</h1>
+    <p class="muted">Configure as respostas compartilhadas e associe palavras-chave e produto a cada publicação.</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <p class="flash {{ category }}" role="status">{{ message }}</p>
+      {% endfor %}
+    {% endwith %}
+
+    <div class="grid">
+      <section class="card">
+        <h2>Configurações gerais</h2>
+        <p class="hint">Uma resposta aleatória será publicada para cada comentário elegível. Cadastre uma resposta obrigatória e, se quiser, adicione até quatro. O link do grupo é compartilhado e opcional.</p>
+        <form method="post" action="{{ url_for('salvar_configuracoes') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label for="link_whatsapp">Link do grupo WhatsApp</label>
+          <input id="link_whatsapp" name="link_whatsapp" type="url" value="{{ configuracao.link_whatsapp }}" placeholder="https://chat.whatsapp.com/...">
+          <p class="hint">Se deixar em branco, o direct terá apenas o link do produto.</p>
+          {% set total_respostas = configuracao.respostas|length %}
+          {% if total_respostas < 1 %}{% set total_respostas = 1 %}{% endif %}
+          {% if total_respostas > 5 %}{% set total_respostas = 5 %}{% endif %}
+          <div class="responses">
+            {% for indice in range(total_respostas) %}
+              <div class="response-entry">
+                <label for="resposta-{{ indice }}">Resposta pública {{ indice + 1 }}</label>
+                <textarea id="resposta-{{ indice }}" name="respostas" maxlength="1000" {% if indice == 0 %}required{% endif %}>{{ configuracao.respostas[indice] if configuracao.respostas|length > indice else '' }}</textarea>
+                {% if indice >= 1 %}
+                  <button class="secondary remove-response" type="button">Remover resposta</button>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+          <button id="add-response" class="secondary" type="button" hidden>Adicionar outra resposta</button>
+          <button class="submit" type="submit">Salvar configurações</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>{{ 'Editar publicação' if editando else 'Cadastrar publicação' }}</h2>
+        <p class="hint">Cole a URL do post/Reel. A aplicação encontra o ID correspondente pela API oficial da Meta.</p>
+        <form method="post" action="{{ url_for('editar_publicacao', media_id=editando.media_id) if editando else url_for('adicionar_publicacao') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label for="permalink">URL da publicação</label>
+          <input id="permalink" name="permalink" type="url" value="{{ editando.permalink if editando else '' }}" placeholder="https://www.instagram.com/p/..." required>
+          <label for="nome_produto">Nome do produto</label>
+          <input id="nome_produto" name="nome_produto" maxlength="100" value="{{ editando.nome_produto if editando else '' }}" placeholder="Ex.: Bola de futebol" required>
+          <label for="link_produto">Link do produto</label>
+          <input id="link_produto" name="link_produto" type="url" value="{{ editando.link_produto if editando else '' }}" placeholder="https://..." required>
+          <label for="palavras_chave">Palavras-chave para esta publicação</label>
+          <textarea id="palavras_chave" name="palavras_chave" placeholder="quero, manda o link, tenho interesse" required>{{ editando.palavras_chave|join(', ') if editando else '' }}</textarea>
+          <p class="hint">Separe as palavras ou frases por vírgula. A comparação ignora maiúsculas e acentos.</p>
+          <button class="submit" type="submit">{{ 'Atualizar publicação' if editando else 'Cadastrar publicação' }}</button>
+          {% if editando %}
+            <a class="button secondary" href="{{ url_for('admin') }}">Cancelar edição</a>
+          {% endif %}
+        </form>
+      </section>
+
+      <section class="card wide">
+        <h2>Publicações cadastradas</h2>
+        {% if publicacoes %}
+          <div class="post-list">
+            {% for publicacao in publicacoes %}
+              <article class="post">
+                <div>
+                  <h3>{{ publicacao.nome_produto }}</h3>
+                  <p><a href="{{ publicacao.permalink }}" target="_blank" rel="noopener noreferrer">{{ publicacao.permalink }}</a></p>
+                  <p><strong>Palavras-chave:</strong> {{ publicacao.palavras_chave|join(', ') }}</p>
+                  <p><strong>Link do produto:</strong> <a href="{{ publicacao.link_produto }}" target="_blank" rel="noopener noreferrer">Abrir link</a></p>
+                </div>
+                <div class="actions">
+                  <a class="button secondary" href="{{ url_for('editar_publicacao', media_id=publicacao.media_id) }}">Editar</a>
+                  <form class="inline" method="post" action="{{ url_for('excluir_publicacao', media_id=publicacao.media_id) }}" onsubmit="return confirm('Remover esta publicação?')">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <button class="danger" type="submit">Remover</button>
+                  </form>
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+        {% else %}
+          <p class="empty">Nenhuma publicação cadastrada ainda.</p>
+        {% endif %}
+      </section>
+    </div>
+  </main>
+</body>
+</html>
