@@ -1,6 +1,7 @@
 import os
 import re
 import unittest
+from io import BytesIO
 from unittest.mock import patch
 
 from flask import session as flask_session
@@ -85,12 +86,14 @@ class InstagramAutomationTests(unittest.TestCase):
             ]),
             patch.object(instagram_app, 'registrar_comentario'),
             patch.object(instagram_app, 'reivindicar_envio', return_value=True),
+            patch.object(instagram_app, 'curtir_comentario', return_value=True) as curtida,
             patch.object(instagram_app, 'enviar_resposta_publica', return_value=True) as resposta_publica,
             patch.object(instagram_app, 'enviar_resposta_privada', return_value=True) as direct,
             patch.object(instagram_app, 'atualizar_status_envio'),
         ):
             instagram_app.processar_comentario('ig-account', 'comment-1', 'media-1', 'EU QUERO!')
 
+        curtida.assert_called_once_with('ig-account', 'comment-1')
         self.assertEqual(resposta_publica.call_count, 1)
         self.assertIn(resposta_publica.call_args.args[1], ['Resposta pública A', 'Resposta pública B'])
         direct.assert_called_once_with(
@@ -166,6 +169,7 @@ class InstagramAutomationTests(unittest.TestCase):
             ]),
             patch.object(instagram_app, 'registrar_comentario'),
             patch.object(instagram_app, 'reivindicar_envio', return_value=True),
+            patch.object(instagram_app, 'curtir_comentario', return_value=True),
             patch.object(instagram_app, 'enviar_resposta_publica', return_value=True),
             patch.object(instagram_app, 'enviar_resposta_privada', return_value=True) as direct,
             patch.object(instagram_app, 'atualizar_status_envio'),
@@ -179,6 +183,63 @@ class InstagramAutomationTests(unittest.TestCase):
             'https://loja.example/bola',
             ''
         )
+
+    def test_comment_like_uses_instagram_user_likes_endpoint(self):
+        with patch.object(instagram_app, 'enviar_requisicao_meta', return_value=True) as request_meta:
+            sucesso = instagram_app.curtir_comentario('ig-account', 'comment-3')
+
+        self.assertTrue(sucesso)
+        url, payload = request_meta.call_args.args
+        self.assertEqual(
+            url,
+            f'https://graph.facebook.com/{instagram_app.GRAPH_API_VERSION}/ig-account/likes'
+        )
+        self.assertEqual(payload, {'comment_id': 'comment-3'})
+
+    def test_comment_without_matching_keyword_is_not_liked(self):
+        with (
+            patch.object(instagram_app, 'obter_publicacao', return_value={
+                'palavras_chave': ['quero'],
+            }),
+            patch.object(instagram_app, 'curtir_comentario') as curtida,
+        ):
+            instagram_app.processar_comentario('ig-account', 'comment-6', 'media-1', 'Olá!')
+
+        curtida.assert_not_called()
+
+    def test_meta_request_returns_false_when_api_reports_unsuccessful_operation(self):
+        with (
+            patch.object(instagram_app, 'INSTAGRAM_ACCESS_TOKEN', 'test-token'),
+            patch('urllib.request.urlopen', return_value=BytesIO(b'{"success": false}')),
+        ):
+            sucesso = instagram_app.enviar_requisicao_meta(
+                'https://graph.facebook.com/example',
+                {'comment_id': 'comment-5'}
+            )
+
+        self.assertFalse(sucesso)
+
+    def test_comment_like_failure_does_not_block_reply_or_direct(self):
+        with (
+            patch.object(instagram_app, 'obter_publicacao', return_value={
+                'nome_produto': 'Bola',
+                'link_produto': 'https://loja.example/bola',
+                'palavras_chave': ['quero'],
+            }),
+            patch.object(instagram_app, 'obter_configuracao', return_value=''),
+            patch.object(instagram_app, 'obter_respostas_comentarios', return_value=['Resposta pública']),
+            patch.object(instagram_app, 'registrar_comentario'),
+            patch.object(instagram_app, 'reivindicar_envio', return_value=True),
+            patch.object(instagram_app, 'curtir_comentario', return_value=False),
+            patch.object(instagram_app, 'enviar_resposta_publica', return_value=True) as resposta_publica,
+            patch.object(instagram_app, 'enviar_resposta_privada', return_value=True) as direct,
+            patch.object(instagram_app, 'atualizar_status_envio') as atualizar_status,
+        ):
+            instagram_app.processar_comentario('ig-account', 'comment-4', 'media-1', 'EU QUERO!')
+
+        resposta_publica.assert_called_once()
+        direct.assert_called_once()
+        atualizar_status.assert_any_call('comment-4', 'curtida', False)
 
     def test_saving_one_response_without_whatsapp_is_valid(self):
         with instagram_app.app.test_request_context(
@@ -273,6 +334,7 @@ class InstagramAutomationTests(unittest.TestCase):
         self.assertIn(b'Painel de automa', dashboard.data)
         self.assertEqual(dashboard.data.count(b'<textarea id="resposta-'), 1)
         self.assertIn(b'Adicionar outra resposta', dashboard.data)
+        self.assertIn('serão curtidos'.encode(), dashboard.data)
         self.assertIn(b'/static/css/dashboard.css', dashboard.data)
         self.assertIn(b'/static/js/dashboard.js', dashboard.data)
         self.assertNotIn(b'<style>', dashboard.data)

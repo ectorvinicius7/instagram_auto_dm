@@ -17,7 +17,7 @@
   </header>
   <main>
     <h1>Painel de automações</h1>
-    <p class="muted">Configure as respostas compartilhadas e associe palavras-chave e produto a cada publicação.</p>
+    <p class="muted">Configure as respostas compartilhadas e associe palavras-chave e produto a cada publicação. Comentários que correspondam às palavras-chave também serão curtidos.</p>
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% for category, message in messages %}
         <p class="flash {{ category }}" role="status">{{ message }}</p>

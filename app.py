@@ -70,6 +70,10 @@ def inicializar_banco():
             ADD COLUMN IF NOT EXISTS dm_status TEXT NOT NULL DEFAULT 'pendente'
         ''')
         conexao.execute('''
+            ALTER TABLE comentarios_processados
+            ADD COLUMN IF NOT EXISTS like_status TEXT NOT NULL DEFAULT 'pendente'
+        ''')
+        conexao.execute('''
             UPDATE comentarios_processados
             SET dm_status = 'enviado'
             WHERE status = 'enviado' AND dm_status = 'pendente'
@@ -377,7 +381,12 @@ def registrar_comentario(comment_id, media_id):
 
 
 def reivindicar_envio(comment_id, tipo):
-    coluna = 'public_status' if tipo == 'publico' else 'dm_status'
+    colunas = {
+        'publico': 'public_status',
+        'direct': 'dm_status',
+        'curtida': 'like_status',
+    }
+    coluna = colunas[tipo]
     with obter_conexao() as conexao:
         resultado = conexao.execute(
             f'''
@@ -392,7 +401,12 @@ def reivindicar_envio(comment_id, tipo):
 
 
 def atualizar_status_envio(comment_id, tipo, sucesso):
-    coluna = 'public_status' if tipo == 'publico' else 'dm_status'
+    colunas = {
+        'publico': 'public_status',
+        'direct': 'dm_status',
+        'curtida': 'like_status',
+    }
+    coluna = colunas[tipo]
     status = 'enviado' if sucesso else 'falhou'
     with obter_conexao() as conexao:
         conexao.execute(
@@ -407,7 +421,9 @@ def atualizar_status_envio(comment_id, tipo, sucesso):
             '''
             UPDATE comentarios_processados
             SET status = CASE
-                WHEN public_status = 'enviado' AND dm_status = 'enviado' THEN 'enviado'
+                WHEN public_status = 'enviado'
+                    AND dm_status = 'enviado'
+                    AND like_status = 'enviado' THEN 'enviado'
                 ELSE 'processando'
             END
             WHERE comment_id = %s
@@ -434,6 +450,9 @@ def enviar_requisicao_meta(url, payload):
         with urllib.request.urlopen(requisicao, timeout=20) as resposta:
             resultado = json.loads(resposta.read().decode('utf-8'))
             print(f'Retorno da API Meta: {resultado}')
+            if isinstance(resultado, dict) and resultado.get('success') is False:
+                print('A API Meta não concluiu a operação.')
+                return False
             return True
     except urllib.error.HTTPError as erro:
         detalhes = erro.read().decode('utf-8', errors='replace')
@@ -446,6 +465,11 @@ def enviar_requisicao_meta(url, payload):
 def enviar_resposta_publica(comment_id, mensagem):
     url = f'https://graph.facebook.com/{GRAPH_API_VERSION}/{urllib.parse.quote(comment_id, safe="")}/replies'
     return enviar_requisicao_meta(url, {'message': mensagem})
+
+
+def curtir_comentario(instagram_id, comment_id):
+    url = f'https://graph.facebook.com/{GRAPH_API_VERSION}/{urllib.parse.quote(str(instagram_id), safe="")}/likes'
+    return enviar_requisicao_meta(url, {'comment_id': comment_id})
 
 
 def enviar_resposta_privada(instagram_id, comment_id, nome_produto, link_produto, link_whatsapp=None):
@@ -499,6 +523,10 @@ def processar_comentario(instagram_id, comment_id, media_id, comment_text):
         return
 
     registrar_comentario(comment_id, media_id)
+
+    if reivindicar_envio(comment_id, 'curtida'):
+        sucesso_curtida = curtir_comentario(instagram_id, comment_id)
+        atualizar_status_envio(comment_id, 'curtida', sucesso_curtida)
 
     if reivindicar_envio(comment_id, 'publico'):
         mensagem_publica = random.choice(respostas)

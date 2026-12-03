@@ -28,6 +28,7 @@ Facilitar a interação com usuários do Instagram por meio da automação de re
 - [x] Integração com PostgreSQL
 - [x] Registro de comentários processados para evitar duplicidade
 - [x] Uma resposta pública aleatória entre uma e cinco frases compartilhadas
+- [x] Curtida automática nos comentários elegíveis
 - [x] Direct com o link do produto e, opcionalmente, o grupo compartilhado do WhatsApp
 - [x] Painel administrativo com login para cadastrar publicações e configurações
 - [x] Aplicação hospedada no Render
@@ -39,7 +40,9 @@ Acesse `/login` no endereço do serviço Render. No painel:
 
 1. Cadastre uma resposta pública obrigatória e, se quiser, adicione até quatro. O link do grupo do WhatsApp é opcional.
 2. Cadastre cada publicação colando sua URL, o nome e link do produto e as palavras-chave. Separe as palavras-chave por vírgula.
-3. Ao receber um comentário com uma palavra-chave cadastrada, a aplicação responde publicamente com uma das frases configuradas e envia um direct com o link do produto daquela publicação. Se o link do WhatsApp estiver configurado, o direct também inclui um botão para o grupo de ofertas.
+3. Ao receber um comentário com uma palavra-chave cadastrada, a aplicação curte o comentário, responde publicamente com uma das frases configuradas e envia um direct com o link do produto daquela publicação. Se o link do WhatsApp estiver configurado, o direct também inclui um botão para o grupo de ofertas.
+
+A curtida usa o endpoint User Likes da Instagram API com Facebook Login. O token precisa ter as permissões `instagram_basic` e `instagram_manage_engagement`; esse recurso não está disponível com Instagram Login. Se a curtida falhar, o app ainda tenta publicar a resposta e enviar o direct.
 
 O painel usa estas variáveis de ambiente no Render:
 
