@@ -62,13 +62,34 @@ O painel localiza o ID da conta a partir do webhook recebido. Se necessário, ta
 
 O Python continua responsável pelas rotas, regras de negócio, banco de dados e integração com a Meta.
 
-## Callback OAuth do Mercado Livre
+## OAuth do Mercado Livre
 
-Cadastre no aplicativo do Mercado Livre a URI de redirect HTTPS do serviço com o caminho
-`/auth/mercadolivre/callback`, por exemplo `https://<domínio-do-serviço>/auth/mercadolivre/callback`.
-O caminho precisa corresponder exatamente à rota; o mesmo URI completo deve ser usado na
-solicitação OAuth. A rota reconhece erros de autorização e confirma o recebimento do código,
-mas ainda não troca esse código por um token de acesso.
+Configure estas variáveis no ambiente local ou no Render:
+
+- `MERCADOLIVRE_CLIENT_ID`: ID do aplicativo criado no Mercado Livre
+- `MERCADOLIVRE_CLIENT_SECRET`: segredo do aplicativo
+- `MERCADOLIVRE_REDIRECT_URI`: URI HTTPS cadastrada no aplicativo, terminando em `/auth/mercadolivre/callback`
+- `MERCADOLIVRE_TOKEN_ENCRYPTION_KEY`: chave Fernet usada para criptografar tokens e dados temporários OAuth no PostgreSQL
+
+Gere uma chave de criptografia com:
+
+```sh
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Guarde essa chave com segurança e mantenha a mesma chave configurada após reinícios e
+deploys; sem ela, os tokens armazenados não podem ser descriptografados. Não a coloque no
+código nem no Git.
+
+Cadastre no aplicativo do Mercado Livre a URI completa do serviço, por exemplo
+`https://<domínio-do-serviço>/auth/mercadolivre/callback`. O valor configurado em
+`MERCADOLIVRE_REDIRECT_URI` deve corresponder exatamente à URI cadastrada. No painel
+administrativo, use **Conectar conta do Mercado Livre** para iniciar a autorização.
+
+O fluxo usa `state` de uso único associado à sessão administrativa e PKCE S256. Os tokens
+são criptografados no PostgreSQL e renovados antes da expiração; a renovação salva o novo
+access token e o novo refresh token na mesma transação. Se o refresh token for revogado,
+será necessário conectar a conta novamente pelo painel.
 
 ## Banco de dados
 
@@ -83,6 +104,10 @@ Principais variáveis utilizadas:
 - `INSTAGRAM_ACCESS_TOKEN`
 - `WEBHOOK_VERIFY_TOKEN`
 - `DATABASE_URL`
+- `MERCADOLIVRE_CLIENT_ID`
+- `MERCADOLIVRE_CLIENT_SECRET`
+- `MERCADOLIVRE_REDIRECT_URI`
+- `MERCADOLIVRE_TOKEN_ENCRYPTION_KEY`
 
 ## Deploy
 

@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import hmac
 import json
 import os
@@ -8,8 +10,10 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 
+from cryptography.fernet import Fernet, InvalidToken
 import psycopg
 from dotenv import load_dotenv
 from flask import (
@@ -31,7 +35,16 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD')
 FLASK_SECRET_KEY = os.getenv('FLASK_SECRET_KEY')
+MERCADOLIVRE_CLIENT_ID = os.getenv('MERCADOLIVRE_CLIENT_ID')
+MERCADOLIVRE_CLIENT_SECRET = os.getenv('MERCADOLIVRE_CLIENT_SECRET')
+MERCADOLIVRE_REDIRECT_URI = os.getenv('MERCADOLIVRE_REDIRECT_URI')
+MERCADOLIVRE_TOKEN_ENCRYPTION_KEY = os.getenv('MERCADOLIVRE_TOKEN_ENCRYPTION_KEY')
 GRAPH_API_VERSION = 'v27.0'
+MERCADOLIVRE_CALLBACK_PATH = '/auth/mercadolivre/callback'
+MERCADOLIVRE_AUTHORIZATION_URL = 'https://auth.mercadolivre.com.br/authorization'
+MERCADOLIVRE_TOKEN_URL = 'https://api.mercadolibre.com/oauth/token'
+MERCADOLIVRE_OAUTH_STATE_TTL_SECONDS = 600
+MERCADOLIVRE_TOKEN_REFRESH_WINDOW_SECONDS = 300
 
 app = Flask(__name__)
 app.secret_key = FLASK_SECRET_KEY
@@ -100,6 +113,30 @@ def inicializar_banco():
                 valor TEXT NOT NULL
             )
         ''')
+        conexao.execute('''
+            CREATE TABLE IF NOT EXISTS mercadolivre_oauth_states (
+                state_hash TEXT PRIMARY KEY,
+                session_hash TEXT NOT NULL,
+                code_verifier_encrypted TEXT NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                consumed_at TIMESTAMPTZ
+            )
+        ''')
+        conexao.execute('''
+            CREATE INDEX IF NOT EXISTS mercadolivre_oauth_states_session_expiry_idx
+            ON mercadolivre_oauth_states (session_hash, expires_at)
+            WHERE consumed_at IS NULL
+        ''')
+        conexao.execute('''
+            CREATE TABLE IF NOT EXISTS mercadolivre_oauth_tokens (
+                id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+                account_id TEXT NOT NULL,
+                access_token_encrypted TEXT NOT NULL,
+                refresh_token_encrypted TEXT NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
 
 
 inicializar_banco()
@@ -116,6 +153,14 @@ def csrf_token():
 @app.context_processor
 def inject_csrf_token():
     return {'csrf_token': csrf_token}
+
+
+@app.after_request
+def proteger_resposta_callback_mercadolivre(resposta):
+    if request.endpoint in ('mercadolivre_callback', 'mercadolivre_authorize'):
+        resposta.headers['Cache-Control'] = 'no-store'
+        resposta.headers['Referrer-Policy'] = 'no-referrer'
+    return resposta
 
 
 def validar_csrf():
@@ -158,6 +203,361 @@ def salvar_instagram_id(instagram_id):
 
 def obter_instagram_id():
     return os.getenv('INSTAGRAM_ACCOUNT_ID') or obter_configuracao('instagram_account_id')
+
+
+class MercadoLivreOAuthError(RuntimeError):
+    def __init__(self, message, provider_error=None):
+        super().__init__(message)
+        self.provider_error = provider_error
+
+
+class MercadoLivreConfigurationError(MercadoLivreOAuthError):
+    pass
+
+
+class MercadoLivreAuthorizationRequired(MercadoLivreOAuthError):
+    pass
+
+
+def obter_cifrador_mercadolivre():
+    if not MERCADOLIVRE_TOKEN_ENCRYPTION_KEY:
+        raise MercadoLivreConfigurationError(
+            'MERCADOLIVRE_TOKEN_ENCRYPTION_KEY não configurada.'
+        )
+
+    try:
+        return Fernet(MERCADOLIVRE_TOKEN_ENCRYPTION_KEY.encode('ascii'))
+    except (UnicodeEncodeError, TypeError, ValueError):
+        raise MercadoLivreConfigurationError(
+            'MERCADOLIVRE_TOKEN_ENCRYPTION_KEY inválida.'
+        ) from None
+
+
+def validar_configuracao_mercadolivre(precisa_uri=False):
+    if not MERCADOLIVRE_CLIENT_ID or not MERCADOLIVRE_CLIENT_SECRET:
+        raise MercadoLivreConfigurationError(
+            'Configure MERCADOLIVRE_CLIENT_ID e MERCADOLIVRE_CLIENT_SECRET.'
+        )
+
+    cifrador = obter_cifrador_mercadolivre()
+    if precisa_uri:
+        if not MERCADOLIVRE_REDIRECT_URI:
+            raise MercadoLivreConfigurationError(
+                'MERCADOLIVRE_REDIRECT_URI não configurada.'
+            )
+
+        partes = urllib.parse.urlsplit(MERCADOLIVRE_REDIRECT_URI)
+        try:
+            partes.port
+            porta_valida = True
+        except ValueError:
+            porta_valida = False
+        if (
+            partes.scheme.lower() != 'https'
+            or not partes.hostname
+            or not porta_valida
+            or partes.username
+            or partes.password
+            or partes.path != MERCADOLIVRE_CALLBACK_PATH
+            or partes.query
+            or partes.fragment
+        ):
+            raise MercadoLivreConfigurationError(
+                'MERCADOLIVRE_REDIRECT_URI deve ser HTTPS e apontar para '
+                f'{MERCADOLIVRE_CALLBACK_PATH}.'
+            )
+    return cifrador
+
+
+def criptografar_token_mercadolivre(valor, cifrador=None):
+    cifrador = cifrador or obter_cifrador_mercadolivre()
+    return cifrador.encrypt(valor.encode('utf-8')).decode('ascii')
+
+
+def descriptografar_token_mercadolivre(valor, cifrador=None):
+    cifrador = cifrador or obter_cifrador_mercadolivre()
+    try:
+        return cifrador.decrypt(valor.encode('ascii')).decode('utf-8')
+    except (InvalidToken, UnicodeEncodeError, UnicodeDecodeError):
+        raise MercadoLivreConfigurationError(
+            'Não foi possível descriptografar os dados OAuth do Mercado Livre; '
+            'verifique a chave de criptografia configurada.'
+        ) from None
+
+
+def criar_estado_oauth_mercadolivre():
+    cifrador = validar_configuracao_mercadolivre(precisa_uri=True)
+    state = secrets.token_urlsafe(32)
+    code_verifier = secrets.token_urlsafe(64)
+    code_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(code_verifier.encode('ascii')).digest()
+    ).rstrip(b'=').decode('ascii')
+    session_nonce = session.get('_mercadolivre_oauth_session')
+    if not session_nonce:
+        session_nonce = secrets.token_urlsafe(32)
+        session['_mercadolivre_oauth_session'] = session_nonce
+
+    state_hash = hashlib.sha256(state.encode('utf-8')).hexdigest()
+    session_hash = hashlib.sha256(session_nonce.encode('utf-8')).hexdigest()
+    expires_at = datetime.now(timezone.utc) + timedelta(
+        seconds=MERCADOLIVRE_OAUTH_STATE_TTL_SECONDS
+    )
+    code_verifier_encrypted = criptografar_token_mercadolivre(
+        code_verifier,
+        cifrador
+    )
+
+    with obter_conexao() as conexao:
+        conexao.execute(
+            'DELETE FROM mercadolivre_oauth_states WHERE expires_at <= NOW()'
+        )
+        conexao.execute(
+            '''
+            INSERT INTO mercadolivre_oauth_states
+                (state_hash, session_hash, code_verifier_encrypted, expires_at)
+            VALUES (%s, %s, %s, %s)
+            ''',
+            (state_hash, session_hash, code_verifier_encrypted, expires_at)
+        )
+
+    return state, code_challenge
+
+
+def consumir_estado_oauth_mercadolivre(state):
+    session_nonce = session.get('_mercadolivre_oauth_session')
+    if not state or not session_nonce:
+        return None
+
+    state_hash = hashlib.sha256(state.encode('utf-8')).hexdigest()
+    session_hash = hashlib.sha256(session_nonce.encode('utf-8')).hexdigest()
+    with obter_conexao() as conexao:
+        estados = conexao.execute(
+            '''
+            SELECT state_hash, code_verifier_encrypted
+            FROM mercadolivre_oauth_states
+            WHERE session_hash = %s
+                AND consumed_at IS NULL
+                AND expires_at > NOW()
+            FOR UPDATE
+            ''',
+            (session_hash,)
+        ).fetchall()
+
+        verifier_encrypted = None
+        for stored_state_hash, stored_verifier in estados:
+            if hmac.compare_digest(stored_state_hash, state_hash):
+                verifier_encrypted = stored_verifier
+                break
+
+        if verifier_encrypted is None:
+            return None
+
+        consumed = conexao.execute(
+            '''
+            UPDATE mercadolivre_oauth_states
+            SET consumed_at = NOW()
+            WHERE state_hash = %s
+                AND session_hash = %s
+                AND consumed_at IS NULL
+                AND expires_at > NOW()
+            RETURNING code_verifier_encrypted
+            ''',
+            (state_hash, session_hash)
+        ).fetchone()
+    return consumed[0] if consumed else None
+
+
+class MercadoLivreNoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _abrir_requisicao_token_mercadolivre(requisicao, timeout=20):
+    opener = urllib.request.build_opener(MercadoLivreNoRedirectHandler)
+    return opener.open(requisicao, timeout=timeout)
+
+
+def requisitar_token_mercadolivre(parametros):
+    requisicao = urllib.request.Request(
+        MERCADOLIVRE_TOKEN_URL,
+        data=urllib.parse.urlencode(parametros).encode('utf-8'),
+        headers={
+            'Accept': 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        method='POST'
+    )
+    try:
+        with _abrir_requisicao_token_mercadolivre(requisicao, timeout=20) as resposta:
+            dados = json.loads(resposta.read().decode('utf-8'))
+    except urllib.error.HTTPError as erro:
+        provider_error = None
+        try:
+            corpo = json.loads(erro.read(4096).decode('utf-8'))
+            if isinstance(corpo, dict) and corpo.get('error') == 'invalid_grant':
+                provider_error = 'invalid_grant'
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            pass
+        raise MercadoLivreOAuthError(
+            f'O Mercado Livre recusou a solicitação de token (HTTP {erro.code}).',
+            provider_error=provider_error
+        ) from None
+    except (urllib.error.URLError, TimeoutError):
+        raise MercadoLivreOAuthError(
+            'Não foi possível conectar ao serviço OAuth do Mercado Livre.'
+        ) from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise MercadoLivreOAuthError(
+            'O Mercado Livre retornou uma resposta OAuth inválida.'
+        ) from None
+
+    if not isinstance(dados, dict):
+        raise MercadoLivreOAuthError(
+            'O Mercado Livre retornou uma resposta OAuth inválida.'
+        )
+    return dados
+
+
+def validar_resposta_token_mercadolivre(dados, account_id=None):
+    if not isinstance(dados, dict):
+        raise MercadoLivreOAuthError('Resposta de token inválida.')
+
+    access_token = dados.get('access_token')
+    refresh_token = dados.get('refresh_token')
+    expires_in = dados.get('expires_in')
+    user_id = dados.get('user_id')
+    token_type = dados.get('token_type')
+    if (
+        not isinstance(access_token, str)
+        or not access_token
+        or not isinstance(refresh_token, str)
+        or not refresh_token
+        or type(expires_in) is not int
+        or expires_in <= 0
+        or not isinstance(token_type, str)
+        or token_type.casefold() != 'bearer'
+        or isinstance(user_id, bool)
+        or not isinstance(user_id, (str, int))
+        or not str(user_id).strip()
+    ):
+        raise MercadoLivreOAuthError('Resposta de token inválida.')
+
+    received_account_id = str(user_id)
+    if account_id is not None and received_account_id != account_id:
+        raise MercadoLivreOAuthError(
+            'O Mercado Livre retornou uma conta diferente durante a renovação.'
+        )
+    return {
+        'account_id': received_account_id,
+        'access_token': access_token,
+        'refresh_token': refresh_token,
+        'expires_in': expires_in,
+    }
+
+
+def salvar_tokens_mercadolivre(tokens):
+    cifrador = obter_cifrador_mercadolivre()
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=tokens['expires_in'])
+    with obter_conexao() as conexao:
+        conexao.execute(
+            '''
+            INSERT INTO mercadolivre_oauth_tokens
+                (id, account_id, access_token_encrypted, refresh_token_encrypted, expires_at)
+            VALUES (1, %s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                account_id = EXCLUDED.account_id,
+                access_token_encrypted = EXCLUDED.access_token_encrypted,
+                refresh_token_encrypted = EXCLUDED.refresh_token_encrypted,
+                expires_at = EXCLUDED.expires_at,
+                updated_at = NOW()
+            ''',
+            (
+                tokens['account_id'],
+                criptografar_token_mercadolivre(tokens['access_token'], cifrador),
+                criptografar_token_mercadolivre(tokens['refresh_token'], cifrador),
+                expires_at,
+            )
+        )
+
+
+def obter_token_mercadolivre():
+    cifrador = validar_configuracao_mercadolivre()
+    reauthorization_required = False
+    access_token = None
+
+    with obter_conexao() as conexao:
+        token_row = conexao.execute(
+            '''
+            SELECT account_id, access_token_encrypted, refresh_token_encrypted, expires_at
+            FROM mercadolivre_oauth_tokens
+            WHERE id = 1
+            FOR UPDATE
+            '''
+        ).fetchone()
+        if not token_row:
+            raise MercadoLivreAuthorizationRequired(
+                'A conta do Mercado Livre ainda não foi autorizada.'
+            )
+
+        account_id, access_encrypted, refresh_encrypted, expires_at = token_row
+        agora = datetime.now(timezone.utc)
+        if expires_at > agora + timedelta(
+            seconds=MERCADOLIVRE_TOKEN_REFRESH_WINDOW_SECONDS
+        ):
+            return descriptografar_token_mercadolivre(access_encrypted, cifrador)
+
+        refresh_token = descriptografar_token_mercadolivre(
+            refresh_encrypted,
+            cifrador
+        )
+        try:
+            resposta = requisitar_token_mercadolivre({
+                'grant_type': 'refresh_token',
+                'client_id': MERCADOLIVRE_CLIENT_ID,
+                'client_secret': MERCADOLIVRE_CLIENT_SECRET,
+                'refresh_token': refresh_token,
+            })
+            tokens = validar_resposta_token_mercadolivre(resposta, account_id)
+        except MercadoLivreOAuthError as erro:
+            if erro.provider_error != 'invalid_grant':
+                raise
+            conexao.execute(
+                'DELETE FROM mercadolivre_oauth_tokens WHERE id = 1'
+            )
+            reauthorization_required = True
+        else:
+            novo_expires_at = datetime.now(timezone.utc) + timedelta(
+                seconds=tokens['expires_in']
+            )
+            access_token = tokens['access_token']
+            conexao.execute(
+                '''
+                UPDATE mercadolivre_oauth_tokens
+                SET access_token_encrypted = %s,
+                    refresh_token_encrypted = %s,
+                    expires_at = %s,
+                    updated_at = NOW()
+                WHERE id = 1
+                ''',
+                (
+                    criptografar_token_mercadolivre(
+                        tokens['access_token'],
+                        cifrador
+                    ),
+                    criptografar_token_mercadolivre(
+                        tokens['refresh_token'],
+                        cifrador
+                    ),
+                    novo_expires_at,
+                )
+            )
+
+    if reauthorization_required:
+        raise MercadoLivreAuthorizationRequired(
+            'A autorização do Mercado Livre expirou ou foi revogada. '
+            'Conecte a conta novamente.'
+        )
+    return access_token
 
 
 def normalizar_url_instagram(url):
@@ -699,6 +1099,31 @@ def excluir_publicacao(media_id):
     return redirect(url_for('admin'))
 
 
+@app.route('/auth/mercadolivre/authorize', methods=['POST'])
+@login_required
+def mercadolivre_authorize():
+    validar_csrf()
+    try:
+        state, code_challenge = criar_estado_oauth_mercadolivre()
+    except MercadoLivreConfigurationError:
+        app.logger.warning('Falha de configuração ao iniciar OAuth do Mercado Livre.')
+        flash('A integração do Mercado Livre não está configurada corretamente.', 'error')
+        return redirect(url_for('admin'))
+
+    authorization_url = (
+        f'{MERCADOLIVRE_AUTHORIZATION_URL}?'
+        + urllib.parse.urlencode({
+            'response_type': 'code',
+            'client_id': MERCADOLIVRE_CLIENT_ID,
+            'redirect_uri': MERCADOLIVRE_REDIRECT_URI,
+            'state': state,
+            'code_challenge': code_challenge,
+            'code_challenge_method': 'S256',
+        })
+    )
+    return redirect(authorization_url)
+
+
 @app.route('/auth/instagram/callback')
 def instagram_callback():
     code = request.args.get('code')
@@ -711,16 +1136,64 @@ def instagram_callback():
     return f'Código de autorização recebido: {code}'
 
 
-@app.route('/auth/mercadolivre/callback')
+@app.route(MERCADOLIVRE_CALLBACK_PATH)
 def mercadolivre_callback():
-    error = request.args.get('error')
-    if error:
-        return 'A autorização do Mercado Livre não foi concluída.', 400
+    try:
+        validar_configuracao_mercadolivre(precisa_uri=True)
+    except MercadoLivreConfigurationError:
+        flash('A integração do Mercado Livre não está configurada corretamente.', 'error')
+        return redirect(url_for('admin'))
 
-    if not request.args.get('code'):
+    for campo in ('state', 'code', 'error'):
+        if len(request.args.getlist(campo)) > 1:
+            return 'Resposta OAuth inválida ou expirada. Inicie a autorização novamente.', 400
+
+    verifier_encrypted = consumir_estado_oauth_mercadolivre(
+        request.args.get('state', '')
+    )
+    if verifier_encrypted is None:
+        return 'Resposta OAuth inválida ou expirada. Inicie a autorização novamente.', 400
+
+    if not session.get('admin_logged_in'):
+        flash(
+            'Sua sessão expirou. Faça login novamente para conectar a conta do Mercado Livre.',
+            'error'
+        )
+        return redirect(url_for('login'))
+
+    if request.args.get('error'):
+        flash('A autorização do Mercado Livre foi cancelada ou recusada.', 'error')
+        return redirect(url_for('admin'))
+
+    code = request.args.get('code', '').strip()
+    if not code:
         return 'Código de autorização do Mercado Livre não recebido.', 400
 
-    return 'Código de autorização do Mercado Livre recebido.'
+    try:
+        code_verifier = descriptografar_token_mercadolivre(verifier_encrypted)
+        resposta = requisitar_token_mercadolivre({
+            'grant_type': 'authorization_code',
+            'client_id': MERCADOLIVRE_CLIENT_ID,
+            'client_secret': MERCADOLIVRE_CLIENT_SECRET,
+            'code': code,
+            'redirect_uri': MERCADOLIVRE_REDIRECT_URI,
+            'code_verifier': code_verifier,
+        })
+        tokens = validar_resposta_token_mercadolivre(resposta)
+        salvar_tokens_mercadolivre(tokens)
+    except MercadoLivreConfigurationError:
+        flash(
+            'Não foi possível processar os dados criptografados da autorização do Mercado Livre. '
+            'Verifique a chave de criptografia configurada e tente novamente.',
+            'error'
+        )
+        return redirect(url_for('admin'))
+    except MercadoLivreOAuthError:
+        flash('Não foi possível concluir a autorização do Mercado Livre.', 'error')
+        return redirect(url_for('admin'))
+
+    flash('Conta do Mercado Livre conectada com sucesso.', 'success')
+    return redirect(url_for('admin'))
 
 
 @app.route('/webhook', methods=['GET'])

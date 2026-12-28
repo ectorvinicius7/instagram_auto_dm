@@ -53,6 +53,15 @@
       </section>
 
       <section class="card">
+        <h2>Integração com o Mercado Livre</h2>
+        <p class="hint">Conecte a conta do Mercado Livre para autorizar o acesso OAuth.</p>
+        <form method="post" action="{{ url_for('mercadolivre_authorize') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <button class="secondary" type="submit">Conectar conta do Mercado Livre</button>
+        </form>
+      </section>
+
+      <section class="card">
         <h2>{{ 'Editar publicação' if editando else 'Cadastrar publicação' }}</h2>
         <p class="hint">Cole a URL do post/Reel. A aplicação encontra o ID correspondente pela API oficial da Meta.</p>
         <form method="post" action="{{ url_for('editar_publicacao', media_id=editando.media_id) if editando else url_for('adicionar_publicacao') }}">

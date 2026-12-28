@@ -306,28 +306,71 @@ class InstagramAutomationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         save_account_id.assert_called_once_with('instagram-account-id')
 
-    def test_mercadolivre_callback_accepts_authorization_code_without_exposing_it(self):
-        response = instagram_app.app.test_client().get(
+    def test_mercadolivre_callback_redirects_with_flash_when_not_configured(self):
+        client = instagram_app.app.test_client()
+        response = client.get(
             '/auth/mercadolivre/callback?code=private-authorization-code'
         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('Código de autorização do Mercado Livre recebido.'.encode(), response.data)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers['Location'].endswith('/admin'))
         self.assertNotIn(b'private-authorization-code', response.data)
-
-    def test_mercadolivre_callback_reports_provider_error(self):
-        response = instagram_app.app.test_client().get(
-            '/auth/mercadolivre/callback?error=access_denied'
+        self.assertNotIn('private-authorization-code', response.headers['Location'])
+        with client.session_transaction() as flask_session:
+            flashes = flask_session.get('_flashes', [])
+        self.assertIn(
+            ('error', 'A integração do Mercado Livre não está configurada corretamente.'),
+            flashes
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('A autorização do Mercado Livre não foi concluída.'.encode(), response.data)
+    def test_mercadolivre_callback_rejects_provider_error_without_valid_state(self):
+        with (
+            patch.object(instagram_app, 'MERCADOLIVRE_CLIENT_ID', 'test-client-id'),
+            patch.object(instagram_app, 'MERCADOLIVRE_CLIENT_SECRET', 'test-client-secret'),
+            patch.object(
+                instagram_app,
+                'MERCADOLIVRE_REDIRECT_URI',
+                'https://app.example.test/auth/mercadolivre/callback'
+            ),
+            patch.object(
+                instagram_app,
+                'MERCADOLIVRE_TOKEN_ENCRYPTION_KEY',
+                'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='
+            ),
+        ):
+            response = instagram_app.app.test_client().get(
+                '/auth/mercadolivre/callback?error=access_denied'
+            )
 
-    def test_mercadolivre_callback_requires_authorization_code(self):
-        response = instagram_app.app.test_client().get('/auth/mercadolivre/callback')
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn(b'access_denied', response.data)
+        self.assertIn(
+            'Resposta OAuth inválida ou expirada.'.encode(),
+            response.data
+        )
+
+    def test_mercadolivre_callback_rejects_missing_state_and_code(self):
+        with (
+            patch.object(instagram_app, 'MERCADOLIVRE_CLIENT_ID', 'test-client-id'),
+            patch.object(instagram_app, 'MERCADOLIVRE_CLIENT_SECRET', 'test-client-secret'),
+            patch.object(
+                instagram_app,
+                'MERCADOLIVRE_REDIRECT_URI',
+                'https://app.example.test/auth/mercadolivre/callback'
+            ),
+            patch.object(
+                instagram_app,
+                'MERCADOLIVRE_TOKEN_ENCRYPTION_KEY',
+                'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='
+            ),
+        ):
+            response = instagram_app.app.test_client().get('/auth/mercadolivre/callback')
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('Código de autorização do Mercado Livre não recebido.'.encode(), response.data)
+        self.assertIn(
+            'Resposta OAuth inválida ou expirada.'.encode(),
+            response.data
+        )
 
     def test_admin_requires_login_and_accepts_configured_credentials(self):
         client = instagram_app.app.test_client()
@@ -355,6 +398,9 @@ class InstagramAutomationTests(unittest.TestCase):
         dashboard = client.get('/admin')
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b'Painel de automa', dashboard.data)
+        self.assertIn(b'action="/auth/mercadolivre/authorize"', dashboard.data)
+        self.assertIn(b'method="post"', dashboard.data)
+        self.assertIn(b'Conectar conta do Mercado Livre', dashboard.data)
         self.assertEqual(dashboard.data.count(b'<textarea id="resposta-'), 1)
         self.assertIn(b'Adicionar outra resposta', dashboard.data)
         self.assertIn('serão curtidos'.encode(), dashboard.data)
