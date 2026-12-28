@@ -45,6 +45,10 @@ MERCADOLIVRE_AUTHORIZATION_URL = 'https://auth.mercadolivre.com.br/authorization
 MERCADOLIVRE_TOKEN_URL = 'https://api.mercadolibre.com/oauth/token'
 MERCADOLIVRE_OAUTH_STATE_TTL_SECONDS = 600
 MERCADOLIVRE_TOKEN_REFRESH_WINDOW_SECONDS = 300
+MERCADOLIVRE_WEBHOOK_PATH = '/webhook/mercadolivre'
+MERCADOLIVRE_WEBHOOK_TOPICS = frozenset({'public_offers', 'public_candidates'})
+MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES = 65536
+MERCADOLIVRE_WEBHOOK_RESOURCE_RE = re.compile(r'^/[A-Za-z0-9._~/%:-]+$')
 
 app = Flask(__name__)
 app.secret_key = FLASK_SECRET_KEY
@@ -137,6 +141,33 @@ def inicializar_banco():
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         ''')
+        conexao.execute('''
+            CREATE TABLE IF NOT EXISTS mercadolivre_webhook_notifications (
+                id BIGSERIAL PRIMARY KEY,
+                notification_key TEXT NOT NULL UNIQUE,
+                external_id TEXT,
+                topic TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                application_id TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 1),
+                sent_at TIMESTAMPTZ,
+                received_at TIMESTAMPTZ,
+                status TEXT NOT NULL DEFAULT 'pendente'
+                    CHECK (status IN ('pendente', 'enfileirado', 'processando', 'processado', 'erro')),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        conexao.execute('''
+            CREATE INDEX IF NOT EXISTS mercadolivre_webhook_notifications_status_created_idx
+            ON mercadolivre_webhook_notifications (status, created_at)
+            WHERE status = 'pendente'
+        ''')
+        conexao.execute('''
+            CREATE INDEX IF NOT EXISTS mercadolivre_webhook_notifications_topic_resource_idx
+            ON mercadolivre_webhook_notifications (topic, resource)
+        ''')
 
 
 inicializar_banco()
@@ -157,7 +188,11 @@ def inject_csrf_token():
 
 @app.after_request
 def proteger_resposta_callback_mercadolivre(resposta):
-    if request.endpoint in ('mercadolivre_callback', 'mercadolivre_authorize'):
+    if request.endpoint in (
+        'mercadolivre_callback',
+        'mercadolivre_authorize',
+        'mercadolivre_webhook',
+    ):
         resposta.headers['Cache-Control'] = 'no-store'
         resposta.headers['Referrer-Policy'] = 'no-referrer'
     return resposta
@@ -558,6 +593,162 @@ def obter_token_mercadolivre():
             'Conecte a conta novamente.'
         )
     return access_token
+
+
+def _normalizar_id_numerico_mercadolivre(valor, campo):
+    if isinstance(valor, bool):
+        raise ValueError(f'{campo} inválido.')
+    if isinstance(valor, int):
+        if valor <= 0:
+            raise ValueError(f'{campo} inválido.')
+        texto = str(valor)
+    elif isinstance(valor, str):
+        texto = valor.strip()
+        if not texto.isascii() or not texto.isdigit() or int(texto) <= 0:
+            raise ValueError(f'{campo} inválido.')
+    else:
+        raise ValueError(f'{campo} inválido.')
+
+    if len(texto) > 64:
+        raise ValueError(f'{campo} inválido.')
+    return texto
+
+
+def _parse_timestamp_mercadolivre(valor, campo):
+    if valor is None:
+        return None
+    if not isinstance(valor, str):
+        raise ValueError(f'{campo} inválido.')
+    texto = valor.strip()
+    if not texto or len(texto) > 64:
+        raise ValueError(f'{campo} inválido.')
+    try:
+        dt = datetime.fromisoformat(texto)
+    except ValueError:
+        raise ValueError(f'{campo} inválido.') from None
+    if dt.tzinfo is None:
+        raise ValueError(f'{campo} inválido.')
+    return dt.astimezone(timezone.utc)
+
+
+def validar_notificacao_mercadolivre(dados, expected_application_id):
+    if not isinstance(dados, dict):
+        raise ValueError('Payload inválido.')
+
+    application_id = _normalizar_id_numerico_mercadolivre(
+        dados.get('application_id'),
+        'application_id'
+    )
+    if not hmac.compare_digest(application_id, str(expected_application_id).strip()):
+        return None, 'application_id_mismatch'
+
+    topic_raw = dados.get('topic')
+    if not isinstance(topic_raw, str):
+        raise ValueError('topic inválido.')
+    topic = topic_raw.strip()
+    if not topic or len(topic) > 64:
+        raise ValueError('topic inválido.')
+    if topic not in MERCADOLIVRE_WEBHOOK_TOPICS:
+        return None, 'unsupported_topic'
+
+    resource_raw = dados.get('resource')
+    if not isinstance(resource_raw, str):
+        raise ValueError('resource inválido.')
+    resource = resource_raw.strip()
+    if (
+        not resource
+        or len(resource) > 256
+        or '//' in resource
+        or '..' in resource.split('/')
+        or not MERCADOLIVRE_WEBHOOK_RESOURCE_RE.fullmatch(resource)
+    ):
+        raise ValueError('resource inválido.')
+
+    user_id = _normalizar_id_numerico_mercadolivre(dados.get('user_id'), 'user_id')
+
+    external_id_raw = dados.get('_id')
+    external_id = None
+    if external_id_raw is not None:
+        if not isinstance(external_id_raw, str):
+            raise ValueError('_id inválido.')
+        external_id = external_id_raw.strip()
+        if (
+            not external_id
+            or len(external_id) > 128
+            or any(ord(caractere) < 32 or ord(caractere) == 127 for caractere in external_id)
+        ):
+            raise ValueError('_id inválido.')
+
+    attempts_raw = dados.get('attempts')
+    if attempts_raw is None:
+        attempts = 1
+    elif type(attempts_raw) is int and 1 <= attempts_raw <= 1000:
+        attempts = attempts_raw
+    else:
+        raise ValueError('attempts inválido.')
+
+    sent_at = _parse_timestamp_mercadolivre(dados.get('sent'), 'sent')
+    received_at = _parse_timestamp_mercadolivre(dados.get('received'), 'received')
+
+    if external_id is not None:
+        chave_bruta = f'id:{application_id}:{external_id}'
+    else:
+        sent_iso = sent_at.isoformat() if sent_at else ''
+        chave_bruta = f'event:{application_id}:{topic}:{resource}:{user_id}:{sent_iso}'
+    notification_key = hashlib.sha256(chave_bruta.encode('utf-8')).hexdigest()
+
+    return {
+        'notification_key': notification_key,
+        'external_id': external_id,
+        'topic': topic,
+        'resource': resource,
+        'user_id': user_id,
+        'application_id': application_id,
+        'attempts': attempts,
+        'sent_at': sent_at,
+        'received_at': received_at,
+    }, None
+
+
+def registrar_notificacao_mercadolivre(notificacao):
+    with obter_conexao() as conexao:
+        resultado = conexao.execute(
+            '''
+            INSERT INTO mercadolivre_webhook_notifications (
+                notification_key,
+                external_id,
+                topic,
+                resource,
+                user_id,
+                application_id,
+                attempts,
+                sent_at,
+                received_at,
+                status
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pendente')
+            ON CONFLICT (notification_key) DO NOTHING
+            RETURNING id
+            ''',
+            (
+                notificacao['notification_key'],
+                notificacao['external_id'],
+                notificacao['topic'],
+                notificacao['resource'],
+                notificacao['user_id'],
+                notificacao['application_id'],
+                notificacao['attempts'],
+                notificacao['sent_at'],
+                notificacao['received_at'],
+            )
+        ).fetchone()
+    return resultado[0] if resultado else None
+
+
+def encaminhar_notificacao_mercadolivre(notification_id, topic):
+    # Hook desacoplado para futuro worker Celery (ex.: task.delay(notification_id)).
+    # O evento já está persistido de forma durável no PostgreSQL com status 'pendente'.
+    return False
 
 
 def normalizar_url_instagram(url):
@@ -1194,6 +1385,56 @@ def mercadolivre_callback():
 
     flash('Conta do Mercado Livre conectada com sucesso.', 'success')
     return redirect(url_for('admin'))
+
+
+@app.route(MERCADOLIVRE_WEBHOOK_PATH, methods=['POST'])
+def mercadolivre_webhook():
+    if not MERCADOLIVRE_CLIENT_ID:
+        return 'Webhook não configurado.', 503
+
+    if (
+        request.content_length is not None
+        and request.content_length > MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES
+    ):
+        return 'Payload inválido.', 400
+
+    dados = request.get_json(silent=True)
+    if dados is None:
+        return 'Payload inválido.', 400
+
+    try:
+        notificacao, motivo_descarte = validar_notificacao_mercadolivre(
+            dados,
+            MERCADOLIVRE_CLIENT_ID
+        )
+    except ValueError:
+        app.logger.warning('Notificação do Mercado Livre rejeitada por payload inválido.')
+        return 'Payload inválido.', 400
+
+    if motivo_descarte == 'application_id_mismatch':
+        app.logger.warning(
+            'Notificação do Mercado Livre descartada: application_id divergente.'
+        )
+        return 'EVENT_IGNORED', 200
+
+    if motivo_descarte == 'unsupported_topic':
+        app.logger.info(
+            'Notificação do Mercado Livre descartada: tópico não monitorado.'
+        )
+        return 'EVENT_IGNORED', 200
+
+    notification_id = registrar_notificacao_mercadolivre(notificacao)
+    if notification_id is None:
+        return 'EVENT_RECEIVED', 200
+
+    try:
+        encaminhar_notificacao_mercadolivre(notification_id, notificacao['topic'])
+    except Exception:
+        app.logger.error(
+            'Falha ao encaminhar notificação do Mercado Livre; evento mantido como pendente.'
+        )
+
+    return 'EVENT_RECEIVED', 200
 
 
 @app.route('/webhook', methods=['GET'])
