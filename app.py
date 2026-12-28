@@ -711,6 +711,18 @@ def instagram_callback():
     return f'Código de autorização recebido: {code}'
 
 
+@app.route('/auth/mercadolivre/callback')
+def mercadolivre_callback():
+    error = request.args.get('error')
+    if error:
+        return 'A autorização do Mercado Livre não foi concluída.', 400
+
+    if not request.args.get('code'):
+        return 'Código de autorização do Mercado Livre não recebido.', 400
+
+    return 'Código de autorização do Mercado Livre recebido.'
+
+
 @app.route('/webhook', methods=['GET'])
 def webhook_verification():
     verify_token = request.args.get('hub.verify_token')

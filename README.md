@@ -62,6 +62,14 @@ O painel localiza o ID da conta a partir do webhook recebido. Se necessário, ta
 
 O Python continua responsável pelas rotas, regras de negócio, banco de dados e integração com a Meta.
 
+## Callback OAuth do Mercado Livre
+
+Cadastre no aplicativo do Mercado Livre a URI de redirect HTTPS do serviço com o caminho
+`/auth/mercadolivre/callback`, por exemplo `https://<domínio-do-serviço>/auth/mercadolivre/callback`.
+O caminho precisa corresponder exatamente à rota; o mesmo URI completo deve ser usado na
+solicitação OAuth. A rota reconhece erros de autorização e confirma o recebimento do código,
+mas ainda não troca esse código por um token de acesso.
+
 ## Banco de dados
 
 O projeto utiliza PostgreSQL para armazenar os comentários processados e evitar que o mesmo comentário seja tratado mais de uma vez.

@@ -306,6 +306,29 @@ class InstagramAutomationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         save_account_id.assert_called_once_with('instagram-account-id')
 
+    def test_mercadolivre_callback_accepts_authorization_code_without_exposing_it(self):
+        response = instagram_app.app.test_client().get(
+            '/auth/mercadolivre/callback?code=private-authorization-code'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Código de autorização do Mercado Livre recebido.'.encode(), response.data)
+        self.assertNotIn(b'private-authorization-code', response.data)
+
+    def test_mercadolivre_callback_reports_provider_error(self):
+        response = instagram_app.app.test_client().get(
+            '/auth/mercadolivre/callback?error=access_denied'
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('A autorização do Mercado Livre não foi concluída.'.encode(), response.data)
+
+    def test_mercadolivre_callback_requires_authorization_code(self):
+        response = instagram_app.app.test_client().get('/auth/mercadolivre/callback')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Código de autorização do Mercado Livre não recebido.'.encode(), response.data)
+
     def test_admin_requires_login_and_accepts_configured_credentials(self):
         client = instagram_app.app.test_client()
         response = client.get('/admin')
