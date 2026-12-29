@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 import os
 import threading
@@ -104,6 +105,20 @@ class WebhookStore:
 
     def connect(self):
         return WebhookConnection(self)
+
+
+class CountingStream(io.RawIOBase):
+    def __init__(self, data):
+        self._stream = io.BytesIO(data)
+        self.bytes_read = 0
+
+    def readable(self):
+        return True
+
+    def read(self, size=-1):
+        chunk = self._stream.read(size)
+        self.bytes_read += len(chunk)
+        return chunk
 
 
 class MercadoLivreWebhookTests(unittest.TestCase):
@@ -222,19 +237,131 @@ class MercadoLivreWebhookTests(unittest.TestCase):
             )
             self.assertEqual(non_json.status_code, 400)
 
-            oversized = self.client.post(
-                '/webhook/mercadolivre',
-                data='{"a":"' + ('x' * (ml_app.MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES + 10)) + '"}',
-                content_type='application/json'
-            )
-            self.assertEqual(oversized.status_code, 400)
-
             for case in invalid_cases:
                 response = self.client.post('/webhook/mercadolivre', json=case)
                 self.assertEqual(response.status_code, 400, msg=f'Payload deveria falhar: {case!r}')
 
         self.assertFalse(self.store.records)
         dispatch.assert_not_called()
+
+    def test_rejects_oversized_payload_with_content_length_without_reading_body(self):
+        raw_body = (
+            '{"a":"' + ('x' * (ml_app.MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES + 10)) + '"}'
+        ).encode('utf-8')
+        stream = CountingStream(raw_body)
+        with patch.object(ml_app, 'encaminhar_notificacao_mercadolivre') as dispatch:
+            response = self.client.post(
+                '/webhook/mercadolivre',
+                content_type='application/json',
+                environ_overrides={
+                    'CONTENT_LENGTH': str(len(raw_body)),
+                    'wsgi.input': stream,
+                }
+            )
+            oversized_json = self.client.post(
+                '/webhook/mercadolivre',
+                data=raw_body,
+                content_type='application/json'
+            )
+
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(oversized_json.status_code, 413)
+        self.assertEqual(stream.bytes_read, 0)
+        self.assertFalse(self.store.records)
+        dispatch.assert_not_called()
+
+    def test_rejects_oversized_payload_without_content_length_without_reading_full_body(self):
+        max_bytes = ml_app.MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES
+        for content_type, body_size in (
+            ('application/json', max_bytes + 1),
+            ('application/json', max_bytes * 2),
+            ('text/plain', max_bytes * 2),
+        ):
+            raw_body = b'{' + (b'x' * (body_size - 2)) + b'}'
+            stream = CountingStream(raw_body)
+            with patch.object(ml_app, 'encaminhar_notificacao_mercadolivre') as dispatch:
+                response = self.client.post(
+                    '/webhook/mercadolivre',
+                    content_type=content_type,
+                    environ_overrides={
+                        'CONTENT_LENGTH': None,
+                        'HTTP_TRANSFER_ENCODING': 'chunked',
+                        'wsgi.input_terminated': True,
+                        'wsgi.input': stream,
+                    }
+                )
+
+            self.assertEqual(response.status_code, 413)
+            self.assertEqual(stream.bytes_read, max_bytes + 1)
+            self.assertFalse(self.store.records)
+            dispatch.assert_not_called()
+
+    def test_missing_content_length_without_input_terminated_returns_400(self):
+        raw_body = b'x' * (ml_app.MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES + 10)
+        stream = CountingStream(raw_body)
+        with patch.object(ml_app, 'encaminhar_notificacao_mercadolivre') as dispatch:
+            response = self.client.post(
+                '/webhook/mercadolivre',
+                content_type='application/json',
+                environ_overrides={
+                    'CONTENT_LENGTH': None,
+                    'wsgi.input': stream,
+                }
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(stream.bytes_read, 0)
+        self.assertFalse(self.store.records)
+        dispatch.assert_not_called()
+
+    def test_accepts_valid_payload_at_exact_body_size_limit(self):
+        max_bytes = ml_app.MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES
+        base_with_cl = json.dumps(self.payload(_id='exact-limit-with-cl')).encode('utf-8')
+        padded_with_cl = base_with_cl + (b' ' * (max_bytes - len(base_with_cl)))
+        self.assertEqual(len(padded_with_cl), max_bytes)
+
+        base_chunked = json.dumps(self.payload(_id='exact-limit-chunked')).encode('utf-8')
+        padded_chunked = base_chunked + (b' ' * (max_bytes - len(base_chunked)))
+        self.assertEqual(len(padded_chunked), max_bytes)
+        stream = CountingStream(padded_chunked)
+
+        with patch.object(ml_app, 'encaminhar_notificacao_mercadolivre', return_value=False) as dispatch:
+            res_with_cl = self.client.post(
+                '/webhook/mercadolivre',
+                data=padded_with_cl,
+                content_type='application/json'
+            )
+            res_chunked = self.client.post(
+                '/webhook/mercadolivre',
+                content_type='application/json',
+                environ_overrides={
+                    'CONTENT_LENGTH': None,
+                    'HTTP_TRANSFER_ENCODING': 'chunked',
+                    'wsgi.input_terminated': True,
+                    'wsgi.input': stream,
+                }
+            )
+
+        self.assertEqual(res_with_cl.status_code, 200)
+        self.assertEqual(res_with_cl.data, b'EVENT_RECEIVED')
+        self.assertEqual(res_chunked.status_code, 200)
+        self.assertEqual(res_chunked.data, b'EVENT_RECEIVED')
+        self.assertEqual(stream.bytes_read, max_bytes)
+        self.assertEqual(len(self.store.records), 2)
+        self.assertEqual(dispatch.call_count, 2)
+
+    def test_instagram_webhook_is_not_affected_by_mercadolivre_body_limit(self):
+        self.assertIsNone(ml_app.app.config.get('MAX_CONTENT_LENGTH'))
+        payload = {
+            'entry': [{'id': 'instagram-account-id', 'changes': []}],
+            'padding': 'x' * (ml_app.MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES + 1024),
+        }
+        with patch.object(ml_app, 'salvar_instagram_id') as save_account_id:
+            response = self.client.post('/webhook', json=payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b'EVENT_RECEIVED')
+        save_account_id.assert_called_once_with('instagram-account-id')
 
     def test_ignores_mismatched_application_id_with_http_200_and_safe_log(self):
         captured_logs = io.StringIO()

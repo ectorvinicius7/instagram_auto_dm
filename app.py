@@ -1396,9 +1396,27 @@ def mercadolivre_webhook():
         request.content_length is not None
         and request.content_length > MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES
     ):
+        return 'Payload excede o limite permitido.', 413
+
+    corpo = bytearray()
+    limite_leitura = MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES + 1
+    while len(corpo) < limite_leitura:
+        bloco = request.stream.read(min(8192, limite_leitura - len(corpo)))
+        if not bloco:
+            break
+        corpo.extend(bloco)
+
+    if len(corpo) > MERCADOLIVRE_WEBHOOK_MAX_BODY_BYTES:
+        return 'Payload excede o limite permitido.', 413
+
+    if not request.is_json:
         return 'Payload inválido.', 400
 
-    dados = request.get_json(silent=True)
+    try:
+        dados = request.json_module.loads(bytes(corpo))
+    except ValueError:
+        return 'Payload inválido.', 400
+
     if dados is None:
         return 'Payload inválido.', 400
 
